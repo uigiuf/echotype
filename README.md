@@ -87,9 +87,20 @@ python -m echotype.app --scene code
 # 实时流式：边说边出字，definite 分句后自动润色并复制到剪贴板
 python -m echotype.app --stream --scene general --device 2 --duration 8
 
-# 守护模式：全局快捷键触发，文字自动注入光标处
+# Mac 守护模式：按住左 Option 说话，松开后自动注入当前光标处
 python -m echotype.app --daemon
 ```
+
+### 4. Mac 权限与快捷键
+
+首次使用 `--daemon` 前，需要在 macOS 打开权限：
+
+- 系统设置 → 隐私与安全性 → 麦克风：允许运行 EchoType 的终端应用
+- 系统设置 → 隐私与安全性 → 辅助功能：允许运行 EchoType 的终端应用
+
+默认快捷键是左 Option：按住 `alt_l` 开始录音，松开后停止、后处理并自动粘贴。若左 Option 在某些 Mac 输入法或应用里监听不稳定，可把 `config.yaml` 的 `hotkey.trigger` 改为 `f5` 后重启守护模式。
+
+注入方式默认是 `clipboard`，也就是写入剪贴板后模拟 Cmd+V，中文最稳定。`injector.method` 也可改为 `type`，用模拟键盘逐字输入；中文输入可能受当前输入法影响。
 
 ---
 
@@ -139,7 +150,7 @@ ruff check .
 - [x] 配置化（config.yaml）
 - [x] 单元测试
 - [x] 流式输出
-- [ ] 全局快捷键 + 自动注入光标处
+- [x] Mac 全局快捷键 + 自动注入光标处
 - [ ] 本地 sherpa-onnx 引擎（端侧部署）
 - [ ] Tauri 桌面应用打包
 - [ ] 个人词库 / 自定义 Prompt

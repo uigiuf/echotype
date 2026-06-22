@@ -6,6 +6,7 @@ import argparse
 import asyncio
 from collections.abc import AsyncGenerator
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +113,7 @@ async def _limited_audio_chunks(
     *,
     duration: float | None = None,
     stop_on_enter: bool = True,
+    stop_signal: threading.Event | Any | None = None,
 ) -> AsyncGenerator[bytes, None]:
     """Yield microphone chunks and stop when Enter, Ctrl+C, or duration asks it to."""
     stop_tasks: list[asyncio.Task[None]] = []
@@ -125,6 +127,14 @@ async def _limited_audio_chunks(
             recorder.stop_stream()
 
         stop_tasks.append(asyncio.create_task(stop_after_duration()))
+
+    if stop_signal is not None:
+        async def stop_after_signal() -> None:
+            while not stop_signal.is_set():
+                await asyncio.sleep(0.05)
+            recorder.stop_stream()
+
+        stop_tasks.append(asyncio.create_task(stop_after_signal()))
 
     if stop_on_enter and duration is None:
         async def stop_after_enter() -> None:
@@ -159,6 +169,8 @@ async def _run_streaming_async(
     injector: TextInjector | Any | None = None,
     render: RenderCallback | None = None,
     stop_on_enter: bool = True,
+    stop_signal: threading.Event | Any | None = None,
+    copy_to_clipboard: bool = True,
 ) -> str:
     """Run realtime recorder -> streaming ASR -> sentence polishing -> clipboard."""
     recorder = recorder or build_streaming_recorder(config, device=device)
@@ -182,12 +194,18 @@ async def _run_streaming_async(
         postprocessor = postprocessor or RawPostProcessor()
 
     injector = injector or build_injector(config)
-    stop_hint = f"{duration:g} 秒后自动停止" if duration is not None else "按回车或 Ctrl+C 停止"
+    if duration is not None:
+        stop_hint = f"{duration:g} 秒后自动停止"
+    elif stop_signal is not None:
+        stop_hint = "松开快捷键停止"
+    else:
+        stop_hint = "按回车或 Ctrl+C 停止"
     print(f"开始实时流式识别（设备: {getattr(recorder, 'device', None) or '系统默认'}，{stop_hint}）。")
     audio_chunks = _limited_audio_chunks(
         recorder,
         duration=duration,
         stop_on_enter=stop_on_enter,
+        stop_signal=stop_signal,
     )
     results = asr_engine.transcribe_stream(audio_chunks)
     final_text = await run_streaming_session(
@@ -200,9 +218,11 @@ async def _run_streaming_async(
         print("\n未识别到有效文本，未复制到剪贴板。")
         return final_text
 
-    injector.copy_text(final_text)
+    if copy_to_clipboard:
+        injector.copy_text(final_text)
     print(f"\n最终文本：{final_text}")
-    print("已复制到剪贴板。")
+    if copy_to_clipboard:
+        print("已复制到剪贴板。")
     return final_text
 
 
@@ -218,6 +238,8 @@ def run_streaming(
     injector: TextInjector | Any | None = None,
     render: RenderCallback | None = None,
     stop_on_enter: bool = True,
+    stop_signal: threading.Event | Any | None = None,
+    copy_to_clipboard: bool = True,
 ) -> str:
     """Run the realtime streaming ASR and post-processing workflow."""
     try:
@@ -233,6 +255,8 @@ def run_streaming(
                 injector=injector,
                 render=render,
                 stop_on_enter=stop_on_enter,
+                stop_signal=stop_signal,
+                copy_to_clipboard=copy_to_clipboard,
             )
         )
     except KeyboardInterrupt:
@@ -242,26 +266,72 @@ def run_streaming(
         return ""
 
 
-def run_daemon(config: dict[str, Any], scene: Scene, duration: float | None = None) -> None:
+def run_daemon(
+    config: dict[str, Any],
+    scene: Scene,
+    duration: float | None = None,
+    device: int | str | None = None,
+) -> None:
     """Run global hotkey daemon mode."""
     hotkey_cfg = config.get("hotkey", {})
     injector = build_injector(config)
+    active_stop_signal: threading.Event | None = None
+    active_thread: threading.Thread | None = None
+    lock = threading.Lock()
 
-    def callback() -> None:
-        text = run_once(
-            config=config,
-            scene=scene,
-            duration=duration,
-            injector=injector,
-        )
-        if config.get("injector", {}).get("auto_paste", True):
-            injector.paste()
-        print(f"已注入文本：{text}")
+    def capture_and_inject(stop_signal: threading.Event) -> None:
+        nonlocal active_stop_signal, active_thread
+        try:
+            text = run_streaming(
+                config=config,
+                scene=scene,
+                duration=duration,
+                device=device,
+                injector=injector,
+                stop_on_enter=False,
+                stop_signal=stop_signal,
+                copy_to_clipboard=False,
+            )
+            if text.strip():
+                injector.inject(text)
+                print(f"已注入文本：{text}")
+        except Exception as exc:
+            print(f"语音输入失败：{exc}")
+        finally:
+            with lock:
+                active_stop_signal = None
+                active_thread = None
 
-    HotkeyDaemon(
+    def on_press() -> None:
+        nonlocal active_stop_signal, active_thread
+        with lock:
+            if active_thread is not None:
+                print("录音已在进行中，忽略重复按下。")
+                return
+            active_stop_signal = threading.Event()
+            active_thread = threading.Thread(
+                target=lambda stop_signal=active_stop_signal: capture_and_inject(stop_signal),
+                name="echotype-streaming-session",
+                daemon=True,
+            )
+            print("录音中...")
+            active_thread.start()
+
+    def on_release() -> None:
+        with lock:
+            if active_stop_signal is None:
+                return
+            print("正在结束录音并整理文本...")
+            active_stop_signal.set()
+
+    daemon = HotkeyDaemon(
         trigger=hotkey_cfg.get("trigger", "ctrl+alt+space"),
         mode=hotkey_cfg.get("mode", "hold"),
-    ).listen(callback)
+    )
+    if hotkey_cfg.get("mode", "hold") == "hold":
+        daemon.listen_hold(on_press, on_release)
+    else:
+        daemon.listen(on_press)
 
 
 def parse_args() -> argparse.Namespace:
@@ -297,7 +367,7 @@ def main() -> None:
             volc_cfg["audio_codec"] = args.audio_codec
 
     if args.daemon:
-        run_daemon(config, scene, duration=args.duration)
+        run_daemon(config, scene, duration=args.duration, device=args.device)
     elif args.stream:
         run_streaming(
             config=config,

@@ -1,7 +1,7 @@
 import asyncio
 from pathlib import Path
 
-from echotype.app import parse_args, run_once, run_streaming
+from echotype.app import parse_args, run_daemon, run_once, run_streaming
 from echotype.asr.base import ASRResult
 from echotype.postprocess.scenes import Scene
 
@@ -99,6 +99,88 @@ def test_run_streaming_polishes_and_copies_final_text(capsys) -> None:
     assert ("postprocess", ("第二句话", Scene.EMAIL)) in events
     assert events[-1] == ("copy", "服务接口认证信息。第二句话。")
     assert "开始实时流式识别" in capsys.readouterr().out
+
+
+def test_run_streaming_can_skip_clipboard_copy_for_daemon_mode(capsys) -> None:
+    events: list[tuple[str, object]] = []
+
+    class FakeRecorder:
+        async def stream_chunks(self):
+            yield b"audio"
+
+        def stop_stream(self) -> None:
+            pass
+
+    class FakeASR:
+        async def transcribe_stream(self, audio_chunks):
+            async for _ in audio_chunks:
+                pass
+            yield ASRResult("最终句子", definite=True, is_final=True)
+
+    class FakePostProcessor:
+        def process(self, raw_text: str, scene: Scene = Scene.GENERAL) -> str:
+            return f"{raw_text}。"
+
+    class FakeInjector:
+        def copy_text(self, text: str) -> None:
+            events.append(("copy", text))
+
+    result = run_streaming(
+        config={"postprocess": {"enabled": True}},
+        scene=Scene.GENERAL,
+        recorder=FakeRecorder(),
+        asr_engine=FakeASR(),
+        postprocessor=FakePostProcessor(),
+        injector=FakeInjector(),
+        render=lambda sentences: None,
+        stop_on_enter=False,
+        copy_to_clipboard=False,
+    )
+
+    assert result == "最终句子。"
+    assert events == []
+    assert "最终文本：最终句子。" in capsys.readouterr().out
+
+
+def test_run_streaming_describes_stop_signal_when_used(capsys) -> None:
+    class FakeStopSignal:
+        def is_set(self) -> bool:
+            return False
+
+    class FakeRecorder:
+        async def stream_chunks(self):
+            yield b"audio"
+
+        def stop_stream(self) -> None:
+            pass
+
+    class FakeASR:
+        async def transcribe_stream(self, audio_chunks):
+            async for _ in audio_chunks:
+                pass
+            yield ASRResult("一句话", definite=True, is_final=True)
+
+    class FakePostProcessor:
+        def process(self, raw_text: str, scene: Scene = Scene.GENERAL) -> str:
+            return raw_text
+
+    class FakeInjector:
+        def copy_text(self, text: str) -> None:
+            pass
+
+    run_streaming(
+        config={"postprocess": {"enabled": True}},
+        scene=Scene.GENERAL,
+        recorder=FakeRecorder(),
+        asr_engine=FakeASR(),
+        postprocessor=FakePostProcessor(),
+        injector=FakeInjector(),
+        render=lambda sentences: None,
+        stop_on_enter=False,
+        stop_signal=FakeStopSignal(),
+    )
+
+    assert "松开快捷键停止" in capsys.readouterr().out
 
 
 def test_run_streaming_warns_when_no_text_is_recognized(capsys) -> None:
@@ -207,3 +289,81 @@ def test_run_streaming_duration_does_not_wait_for_enter(monkeypatch) -> None:
     )
 
     assert result == "结束句。"
+
+
+def test_run_daemon_hold_mode_starts_on_press_stops_on_release_and_injects(monkeypatch) -> None:
+    events: list[tuple[str, object]] = []
+    threads: list[object] = []
+
+    class FakeStopSignal:
+        def __init__(self) -> None:
+            self._set = False
+
+        def set(self) -> None:
+            self._set = True
+            events.append(("stop-signal", True))
+
+    class FakeThread:
+        def __init__(self, target, name: str, daemon: bool) -> None:
+            self.target = target
+            self.name = name
+            self.daemon = daemon
+
+        def start(self) -> None:
+            events.append(("thread-start", self.name))
+            threads.append(self)
+
+    class FakeHotkeyDaemon:
+        def __init__(self, *, trigger: str, mode: str) -> None:
+            events.append(("hotkey-init", (trigger, mode)))
+
+        def listen_hold(self, on_press, on_release) -> None:
+            events.append(("listen-hold", None))
+            on_press()
+            on_release()
+            threads[0].target()
+
+    class FakeInjector:
+        def inject(self, text: str) -> None:
+            events.append(("inject", text))
+
+    def fake_run_streaming(**kwargs):
+        stop_signal = kwargs["stop_signal"]
+        events.append(
+            (
+                "run-streaming",
+                (
+                    kwargs["scene"],
+                    kwargs["duration"],
+                    kwargs["device"],
+                    stop_signal._set,
+                    kwargs["copy_to_clipboard"],
+                ),
+            )
+        )
+        return "干净文本"
+
+    monkeypatch.setattr("echotype.app.threading.Thread", FakeThread)
+    monkeypatch.setattr("echotype.app.threading.Event", FakeStopSignal)
+    monkeypatch.setattr("echotype.app.HotkeyDaemon", FakeHotkeyDaemon)
+    monkeypatch.setattr("echotype.app.build_injector", lambda config: FakeInjector())
+    monkeypatch.setattr("echotype.app.run_streaming", fake_run_streaming)
+
+    run_daemon(
+        {
+            "hotkey": {"trigger": "alt_l", "mode": "hold"},
+            "injector": {"method": "clipboard", "auto_paste": True},
+        },
+        scene=Scene.GENERAL,
+        duration=None,
+        device=2,
+    )
+
+    assert events == [
+        ("hotkey-init", ("alt_l", "hold")),
+        ("listen-hold", None),
+        ("thread-start", "echotype-streaming-session"),
+        ("stop-signal", True),
+        ("run-streaming", (Scene.GENERAL, None, 2, True, False)),
+        ("inject", "干净文本"),
+    ]

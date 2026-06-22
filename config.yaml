@@ -38,8 +38,8 @@ postprocess:
 
 # ---- 全局快捷键（任务7）----
 hotkey:
-  enabled: false          # 守护模式下启用
-  trigger: "ctrl+alt+space"  # 触发键
+  enabled: true           # 守护模式下启用
+  trigger: "alt_l"        # Mac 左 Option；如不稳定可改为 f5
   mode: hold              # hold(按住说话) | toggle(按一下开始/再按结束)
 
 # ---- 文字注入方式（任务7）----
