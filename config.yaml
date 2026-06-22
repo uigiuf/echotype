@@ -1,0 +1,48 @@
+# ============================================
+# EchoType 配置文件
+# ============================================
+
+# ---- 录音设置 ----
+recorder:
+  sample_rate: 16000      # 采样率，ASR 推荐 16kHz
+  channels: 1             # 单声道
+  duration: 6             # 固定录音时长（秒），用于非快捷键模式
+  device: null            # 麦克风设备，null 为系统默认
+
+# ---- ASR 语音识别引擎 ----
+asr:
+  engine: openai          # 可选: openai | volcengine | local(进阶任务8)
+  language: zh            # 识别语言
+  openai:
+    model: gpt-4o-mini-transcribe
+  volcengine:
+    resource_id: volc.bigasr.sauc.duration
+    url: wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async
+    auth_version: legacy  # legacy(旧版) | new(新版)
+    audio_format: pcm     # pcm(裸 PCM) | wav(首包带 WAV header)
+    audio_codec: raw      # raw 表示 pcm_s16le；诊断时可临时试 pcm
+  local:                  # 任务8 才会用到
+    model_dir: ./models/sherpa-onnx
+    model_type: paraformer
+
+# ---- LLM 后处理（项目核心）----
+postprocess:
+  enabled: true
+  provider: deepseek      # OpenAI 兼容接口
+  model: deepseek-chat
+  base_url: https://api.deepseek.com
+  default_scene: general  # 可选: general | code | email | chat
+  temperature: 0.3        # 低温度，保证输出稳定、不发散
+  stream: false           # 是否流式输出（任务6）
+  fallback_on_error: true # LLM 失败时降级返回原始文本
+
+# ---- 全局快捷键（任务7）----
+hotkey:
+  enabled: false          # 守护模式下启用
+  trigger: "ctrl+alt+space"  # 触发键
+  mode: hold              # hold(按住说话) | toggle(按一下开始/再按结束)
+
+# ---- 文字注入方式（任务7）----
+injector:
+  method: clipboard       # 可选: clipboard(剪贴板+Ctrl+V) | type(模拟键盘逐字输入)
+  auto_paste: true        # 注入后是否自动执行粘贴

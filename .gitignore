@@ -1,0 +1,25 @@
+# 环境与密钥
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# 音频临时文件
+*.wav
+*.mp3
+test_audio/
+
+# 模型文件（任务8，体积大不入库）
+models/
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
